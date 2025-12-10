@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>İşaret ⇒ Metin (Sesli)</title>
+  <style>
+    body { font-family: Arial, Helvetica, sans-serif; margin: 14px; color:#111; }
+    h1 { font-size: 20px; margin-bottom: 6px; }
+    #webcam-container { width: 320px; height: 240px; background:#000; border-radius:6px; overflow:hidden; }
+    #controls { margin-top: 10px; }
+    button { padding:10px 12px; margin-right:8px; border-radius:6px; border:1px solid #999; background:#f5f5f5; }
+    #output { margin-top:12px; border:1px solid #ddd; padding:10px; min-height:54px; border-radius:6px; background:#fff; line-height:1.5; }
+    #status { margin-top:8px; font-size:13px; color:#666; }
+    .small { font-size:13px; color:#666; }
+    #last { margin-top:6px; font-size:13px; color:#007700; }
+  </style>
+</head>
+<body>
+  <h1>İşaret Dili → Metin (Seslendirme)</h1>
+  <div id="webcam-container"></div>
+
+  <div id="controls">
+    <button id="start-btn">Başlat</button>
+    <button id="pause-btn" disabled>Duraklat</button>
+    <button id="clear-btn">Temizle</button>
+    <button id="speak-btn">Seslendir</button>
+  </div>
+
+  <div id="status" class="small">Model: https://teachablemachine.withgoogle.com/models/HOPhS7CkQ/</div>
+  <div id="last" class="small">Son algılanan: —</div>
+  <div id="output" aria-live="polite"></div>
+
+  <!-- TensorFlow + Teachable Machine image -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8/dist/teachablemachine-image.min.js"></script>
+
+  <script>
+    // ============ KULLANICI DEĞİŞTİREBİLİR AYARLAR ============
+    const MODEL_URL = "https://teachablemachine.withgoogle.com/models/HOPhS7CkQ/";
+    const PROB_THRESHOLD = 0.70;   // kabul eşiği (%70)
+    const DEBOUNCE_MS = 1100;      // aynı sınıfın tekrar eklenmesi için minimum ms
+    // ========================================================
+
+    let model, webcam, isRunning = false;
+    let lastAdded = "";           // son eklenen kelime
+    let lastAddedTime = 0;        // son ekleme zamanı (ms)
+    const outputDiv = document.getElementById("output");
+    const lastDiv = document.getElementById("last");
+    const statusDiv = document.getElementById("status");
+
+    async function initModel() {
+      statusDiv.innerText = "Model yükleniyor...";
+      const modelURL = MODEL_URL + "model.json";
+      const metadataURL = MODEL_URL + "metadata.json";
+      model = await tmImage.load(modelURL, metadataURL);
+      statusDiv.innerText = "Model yüklendi. Kamera hazırlanıyor...";
+      const flip = true;
+      webcam = new tmImage.Webcam(320, 240, flip);
+      await webcam.setup(); // kullanıcı izni isteyecek
+      await webcam.play();
+      document.getElementById("webcam-container").innerHTML = "";
+      document.getElementById("webcam-container").appendChild(webcam.canvas);
+      statusDiv.innerText = "Kamera aktif. Başlat'a basın.";
+    }
+
+    async function startLoop() {
+      if (!model || !webcam) {
+        await initModel();
+      }
+      isRunning = true;
+      document.getElementById("start-btn").disabled = true;
+      document.getElementById("pause-btn").disabled = false;
+      statusDiv.innerText = "Çalışıyor — işaretleri yapın...";
+      loop();
+    }
+
+    function pauseLoop() {
+      isRunning = false;
+      document.getElementById("start-btn").disabled = false;
+      document.getElementById("pause-btn").disabled = true;
+      statusDiv.innerText = "Duraklatıldı.";
+    }
+
+    async function loop() {
+      if (!isRunning) return;
+      webcam.update();
+      const predictions = await model.predict(webcam.canvas);
+      // en yüksek olasılığı bul
+      const best = predictions.reduce((a,b) => a.probability > b.probability ? a : b);
+      const prob = best.probability;
+      const cls = best.className;
+
+      // gösterge
+      lastDiv.innerText = Son algılanan: ${cls} (%${Math.round(prob*100)});
+
+      const now = Date.now();
+      if (prob >= PROB_THRESHOLD) {
+        // tekrar ekleme kontrolü: aynı kelime için debounce
+        if (cls !== lastAdded || (now - lastAddedTime) > DEBOUNCE_MS) {
+          addWord(cls);
+          lastAdded = cls;
+          lastAddedTime = now;
+        }
+      }
+
+      requestAnimationFrame(loop);
+    }
+
+    function addWord(word) {
+      // Noktalama, büyük harf veya cümle içi kurallar istenirse burada işlenir.
+      // Şimdilik basit: boşlukla ayırarak ekle. Eğer son eklenen aynıysa atla.
+      const text = outputDiv.innerText.trim();
+      if (!text) {
+        // ilk kelime: büyük harf yap
+        outputDiv.innerText = word.charAt(0).toUpperCase() + word.slice(1);
+      } else {
+        outputDiv.innerText = text + " " + word.toLowerCase();
+      }
+      // ekran okuyucu için aria-live otomatik yapıyor
+    }
+
+    // Seslendirme (Türkçe)
+    function speakText() {
+      const text = outputDiv.innerText.trim();
+      if (!text) return;
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = "tr-TR";
+      // tercihe göre hız, ton ayarlanabilir:
+      utter.rate = 1.0;
+      utter.pitch = 1.0;
+      speechSynthesis.cancel(); // varsa önceki söylemleri iptal et
+      speechSynthesis.speak(utter);
+    }
+
+    // Düğme olayları
+    document.getElementById("start-btn").addEventListener("click", () => {
+      startLoop().catch(err => {
+        console.error(err);
+        statusDiv.innerText = "Başlatılamadı: " + err.message;
+      });
+    });
+    document.getElementById("pause-btn").addEventListener("click", pauseLoop);
+    document.getElementById("clear-btn").addEventListener("click", () => {
+      outputDiv.innerText = "";
+    });
+    document.getElementById("speak-btn").addEventListener("click", speakText);
+
+    // Sayfa yüklenince küçük bilgilendirme
+    window.addEventListener("load", () => {
+      statusDiv.innerText = "Hazır. Başlat butonuna basın.";
+    });
+
+    // iOS Safari notları: kamera izinleri, cross-site tracking vs.
+    // Eğer hata çıkarsa console'dan hatayı kopyalayıp bana yapıştır.
+  </script>
+</body>
+</html>
